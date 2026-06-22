@@ -1,0 +1,10 @@
+(* Source files for sml-smtp, in dependency order. Vendors sml-codec and
+   sml-mime (which itself vendors sml-http and sml-uri). *)
+
+$(SML_LIB)/basis/basis.mlb
+
+../sml-codec/lib/github.com/sjqtentacles/sml-codec/sources.mlb
+../sml-mime/lib/github.com/sjqtentacles/sml-mime/sources.mlb
+
+smtp.sig
+smtp.sml

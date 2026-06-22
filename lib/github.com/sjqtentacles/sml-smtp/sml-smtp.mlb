@@ -1,0 +1,6 @@
+(* sml-smtp: public library basis. Re-exports the vendored sml-codec and
+   sml-mime plus the smtp sources, so a consumer gets the Smtp structure. *)
+
+$(SML_LIB)/basis/basis.mlb
+
+sources.mlb
