@@ -74,6 +74,52 @@ val session =
 val (state, cmds) = Smtp.step session Smtp.Greeting (SOME { code = 220, text = "ready" })
 ```
 
+## Example
+
+`make example` builds and runs [`examples/demo.sml`](examples/demo.sml), which
+encodes/parses commands and replies, assembles an RFC 5322 message, formats a
+date, builds an AUTH PLAIN payload, and drives the client FSM through a
+Greeting -> Ehlo -> MailFrom transition (output is byte-identical under MLton
+and Poly/ML):
+
+```
+encodeCmd:
+  EHLO mail.example.com
+  MAIL FROM:<alice@example.com>
+  RCPT TO:<bob@example.com>
+
+parseCmd round-trip:
+  "MAIL FROM:<alice@example.com>" -> MAIL FROM:<alice@example.com>
+
+parseReply:
+  "250 OK" -> code=250 text="OK"
+
+splitReplies on a multi-line block:
+  250 "first line"
+  250 "second line"
+  250 "last line"
+
+toString of a fixed message:
+Date: Mon, 22 Jun 2026 09:38:00 -0700
+From: alice@example.com
+To: bob@example.com
+Subject: Hello
+
+Hi Bob,
+
+See you soon.
+
+formatDate:
+  Mon, 22 Jun 2026 09:38:00 -0700
+
+authPlain:
+  AGFsaWNlAHMzY3IzdA==
+
+FSM trace (Greeting -> Ehlo -> MailFrom):
+  Greeting + 220 -> Ehlo sends [EHLO mail.example.com]
+  Ehlo + 250 -> MailFrom sends [MAIL FROM:<alice@example.com>]
+```
+
 ## Dependencies
 
 - [`sml-codec`](https://github.com/sjqtentacles/sml-codec) — `Base64.encode` for
