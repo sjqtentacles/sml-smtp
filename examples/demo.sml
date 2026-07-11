@@ -37,7 +37,9 @@ val msg : S.smtpMsg =
   , parts = []
   }
 val () = print "\ntoString of a fixed message:\n"
-val () = print (S.toString msg)
+(* RFC 5322 requires CRLF line endings; shown here with CRLF rendered as LF
+   so the raw \r doesn't end up embedded in this file's printed output. *)
+val () = print (String.translate (fn #"\r" => "" | c => str c) (S.toString msg))
 
 val () = print "\nformatDate:\n"
 val () = print ("  " ^ S.formatDate { wday = 1, day = 22, mon = 6, year = 2026,
