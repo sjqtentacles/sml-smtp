@@ -34,10 +34,10 @@
      RcptTo    -> sending RCPT TO (one per recipient), awaiting 250
      Data      -> sent DATA, awaiting 354 "start mail input"
      Body      -> writing message bytes, awaiting 250 "queued"
-     Quit      -> sent QUIT, awaiting 221
+     Quit      -> sent QUIT, awaiting 221; the session is over after that
 
    All states transition on a reply. An unexpected 4xx/5xx at any step moves
-   to `Quit` with a pending QUIT (so the caller closes cleanly); a 2xx/3xx
+   to `Failed` and sends QUIT (so the caller closes cleanly); a 2xx/3xx
    that matches the expected advancement moves forward. *)
 
 signature SMTP =
@@ -51,6 +51,7 @@ sig
   datatype smtpCmd =
       EHLO of string                          (* client hostname              *)
     | AUTH of string * string                 (* mechanism, initial response  *)
+    | AUTHRESP of string                      (* answer to a 334 challenge    *)
     | MAILFROM of string                      (* reverse-path, with <> if null*)
     | RCPTTO of string                        (* forward-path                 *)
     | DATA
@@ -64,14 +65,17 @@ sig
      of MAILFROM/RCPTTO is enclosed in `<>` unless it already is or is the
      null path `<>` (passed as such). AUTH's initial response is appended after
      a single space; an empty response means "no initial response" (AUTH LOGIN
-     first step), in which case nothing follows the mechanism. Raises Smtp on a
+     first step), in which case nothing follows the mechanism. AUTHRESP is the
+     Base64 text alone, with no verb (RFC 4954 section 4). Raises Smtp on a
      CR, LF or NUL in any argument, on a path with a space or an inner `<` or
      `>` outside a quoted string, and on an empty EHLO/HELO domain. *)
   val encodeCmd : smtpCmd -> string
 
   (* Parse a single command line (case-insensitive verb, case-preserving
      argument). NONE on an unrecognized verb or a structurally malformed line,
-     such as a MAIL FROM or RCPT TO without a colon and a path. *)
+     such as a MAIL FROM or RCPT TO without a colon and a path. Do not pass it
+     the client's answer to a 334 challenge: that has no verb, and Base64 text
+     such as `QUIT` would read as a command. *)
   val parseCmd : string -> smtpCmd option
 
   (* ---- Replies (RFC 5321 section 4.2) ---- *)
@@ -158,7 +162,7 @@ sig
     | Data
     | Body
     | Quit
-    | Failed of string         (* terminal: an unrecoverable error occurred    *)
+    | Failed of string         (* unrecoverable error; QUIT sent, as in Quit   *)
 
   and authMech =
       Plain of { user : string, pass : string }
@@ -182,7 +186,8 @@ sig
      while waiting for the banner in `Greeting`, which stays put). Returns the next state
      and the commands the caller should send (in order). On a fatal server
      error (4xx/5xx where a 2xx/3xx was expected) the state becomes `Failed`
-     and the command list is `[QUIT]`. *)
+     and the command list is `[QUIT]`. The reply to a QUIT gives `(Quit, [])`:
+     no command is left to send. *)
   val step : session -> smtpState -> smtpReply option -> smtpState * smtpCmd list
 
   (* Human-readable state label (for tracing / debugging). *)

@@ -12,7 +12,8 @@ payloads) and [`sml-mime`](https://github.com/sjqtentacles/sml-mime)
 
 ## Features
 
-- `SmtpCmd` — encode/decode for `EHLO`, `AUTH`, `MAIL FROM`, `RCPT TO`, `DATA`,
+- `SmtpCmd` — encode/decode for `EHLO`, `AUTH` (and, encode only, the bare
+  Base64 answers to its challenges), `MAIL FROM`, `RCPT TO`, `DATA`,
   `QUIT`, `RSET`, `STARTTLS`, `NOOP`, `HELO`.
 - `SmtpResp` — reply code + text parsing; multi-line reply splitting
   (RFC 5321 section 4.2.1 `-` vs space separators).

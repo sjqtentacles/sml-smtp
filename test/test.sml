@@ -232,7 +232,8 @@ struct
 
       (* Quit: 221 bye -> terminal. *)
       val (s9, c9) = Smtp.step session s8 (SOME { code = 221, text = "bye" })
-      val () = checkBool "Quit sends QUIT" (true, c9 = [Smtp.QUIT])
+      val () = checkBool "Quit sends nothing after 221" (true, c9 = [])
+      val () = checkBool "Quit is final" (true, s9 = Smtp.Quit)
 
       val () = section "AUTH PLAIN full session"
 
@@ -278,15 +279,13 @@ struct
       val () = checkBool "login Auth/Init->Auth/User"
         (true, l3 = Smtp.Auth (Smtp.Login { user = "alice", pass = "secret" }, Smtp.AuthUser))
       val () = checkString "login sends username"
-        ("AUTH LOGIN YWxpY2U=",
-         case lc3 of [Smtp.AUTH ("LOGIN", r)] => "AUTH LOGIN " ^ r | _ => "WRONG")
+        ("YWxpY2U=", String.concatWith "|" (List.map Smtp.encodeCmd lc3))
       (* Server 334 challenge -> respond with Base64(password). *)
       val (l4, lc4) = Smtp.step loginSession l3 (SOME { code = 334, text = "UGFzc3dvcmQ6" })
       val () = checkBool "login Auth/User->Auth/Pass"
         (true, l4 = Smtp.Auth (Smtp.Login { user = "alice", pass = "secret" }, Smtp.AuthPass))
       val () = checkString "login sends password"
-        ("AUTH LOGIN c2VjcmV0",
-         case lc4 of [Smtp.AUTH ("LOGIN", r)] => "AUTH LOGIN " ^ r | _ => "WRONG")
+        ("c2VjcmV0", String.concatWith "|" (List.map Smtp.encodeCmd lc4))
       (* Server 235 auth ok -> MAIL FROM. *)
       val (l5, lc5) = Smtp.step loginSession l4 (SOME { code = 235, text = "ok" })
       val () = checkBool "login Auth->MailFrom" (true, l5 = Smtp.MailFrom)
@@ -298,6 +297,9 @@ struct
       val () = checkBool "5xx -> Failed" (true,
         case e1 of Smtp.Failed _ => true | _ => false)
       val () = checkBool "5xx sends QUIT" (true, ec1 = [Smtp.QUIT])
+      val (e1', ec1') = Smtp.step session e1 (SOME { code = 221, text = "bye" })
+      val () = checkBool "221 after a failure -> Quit" (true, e1' = Smtp.Quit)
+      val () = checkBool "221 after a failure sends nothing" (true, ec1' = [])
 
       (* A 220 reply is required at Greeting; a 4xx -> Failed. *)
       val (e2, ec2) = Smtp.step session Smtp.Greeting (SOME { code = 421, text = "not available" })
@@ -334,6 +336,7 @@ struct
       val () = badCmd "CRLF in RCPT TO" (Smtp.RCPTTO "<a@b>\r\nMAIL FROM:<x@y>")
       val () = badCmd "LF in MAIL FROM" (Smtp.MAILFROM "a@b\nQUIT:x")
       val () = badCmd "CR in EHLO" (Smtp.EHLO "h\rQUIT")
+      val () = badCmd "CRLF in an AUTH answer" (Smtp.AUTHRESP "YQ==\r\nQUIT")
       val () = badCmd "NUL in AUTH" (Smtp.AUTH ("PLAIN", "a\000b"))
       val () = badCmd "space in path" (Smtp.RCPTTO "a@b SIZE=1")
       val () = badCmd "inner > in path" (Smtp.MAILFROM "<a@b> SIZE=1>")
