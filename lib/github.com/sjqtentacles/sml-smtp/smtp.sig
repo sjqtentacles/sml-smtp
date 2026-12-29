@@ -42,6 +42,10 @@
 
 signature SMTP =
 sig
+  (* Raised by `encodeCmd`, `splitReplies` and `toString` on input that has no
+     valid wire form. *)
+  exception Smtp of string
+
   (* ---- Commands (RFC 5321 section 4.1) ---- *)
 
   datatype smtpCmd =
@@ -60,25 +64,29 @@ sig
      of MAILFROM/RCPTTO is enclosed in `<>` unless it already is or is the
      null path `<>` (passed as such). AUTH's initial response is appended after
      a single space; an empty response means "no initial response" (AUTH LOGIN
-     first step), in which case nothing follows the mechanism. *)
+     first step), in which case nothing follows the mechanism. Raises Smtp on a
+     CR, LF or NUL in any argument, on a path with a space or an inner `<` or
+     `>` outside a quoted string, and on an empty EHLO/HELO domain. *)
   val encodeCmd : smtpCmd -> string
 
   (* Parse a single command line (case-insensitive verb, case-preserving
-     argument). NONE on an unrecognized verb or a structurally malformed line. *)
+     argument). NONE on an unrecognized verb or a structurally malformed line,
+     such as a MAIL FROM or RCPT TO without a colon and a path. *)
   val parseCmd : string -> smtpCmd option
 
   (* ---- Replies (RFC 5321 section 4.2) ---- *)
 
   type smtpReply = { code : int, text : string }
 
-  (* Parse a single reply line "NNN text". NONE on a malformed line (non-numeric
+  (* Parse a single reply line "NNN text"; the text may be absent. NONE on a malformed line (non-numeric
      code, or code outside 000..999). *)
   val parseReply : string -> smtpReply option
 
   (* Split a complete server reply block (one or more lines, CRLF-separated or
      newline-separated) into its constituent reply lines per RFC 5321 4.2.1:
      lines sharing a code use `code-text` until the final `code text`. Raises
-     Smtp if the block is empty or a line is malformed. *)
+     Smtp if the block is empty, a line is malformed, or a `code-text` line is
+     followed by a line with another code. *)
   val splitReplies : string -> smtpReply list
 
   (* ---- RFC 5322 message assembly ---- *)
@@ -106,7 +114,12 @@ sig
   (* Serialize a message to its wire form (header block, blank line, body).
      For a multipart message, emits a Content-Type: multipart/mixed header and
      uses the vendored Multipart.build to assemble the body; `body` becomes the
-     preamble before the first boundary. Lines are CRLF-terminated. *)
+     preamble before the first boundary. The boundary is chosen so that it
+     occurs in neither the preamble nor a part. Lines are CRLF-terminated. A
+     header line over 998 characters is folded at white space. Raises Smtp on a
+     malformed header name, on a CR, LF or NUL in a header value (a value
+     already folded as CRLF plus white space is accepted), and on a header line
+     that is too long and cannot be folded. *)
   val toString : smtpMsg -> string
 
   (* Format an RFC 5322 Date header value from broken-down components in UTC.
@@ -166,7 +179,7 @@ sig
     }
 
   (* Advance the FSM by one step. `reply` is the server's latest reply (NONE
-     only for the very first step out of `Greeting`). Returns the next state
+     while waiting for the banner in `Greeting`, which stays put). Returns the next state
      and the commands the caller should send (in order). On a fatal server
      error (4xx/5xx where a 2xx/3xx was expected) the state becomes `Failed`
      and the command list is `[QUIT]`. *)
