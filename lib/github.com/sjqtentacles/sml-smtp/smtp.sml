@@ -61,6 +61,7 @@ struct
   datatype smtpCmd =
       EHLO of string
     | AUTH of string * string
+    | AUTHRESP of string
     | MAILFROM of string
     | RCPTTO of string
     | DATA
@@ -106,6 +107,7 @@ struct
   fun renderCmd cmd =
     case cmd of
         EHLO h => "EHLO " ^ wireDomain h
+      | AUTHRESP resp => resp
       | AUTH (mech, "") => "AUTH " ^ mech
       | AUTH (mech, resp) => "AUTH " ^ mech ^ " " ^ resp
       | MAILFROM p => "MAIL FROM:" ^ wirePath p
@@ -513,7 +515,8 @@ struct
     let
       val code = codeOf reply
       fun fail (msg : string) : smtpState * smtpCmd list = (Failed msg, [QUIT])
-      val quit : smtpState * smtpCmd list = (Quit, [QUIT])
+      (* QUIT is already sent: nothing more to say, whatever the reply. *)
+      val quit : smtpState * smtpCmd list = (Quit, [])
     in
       case state of
           Greeting =>
@@ -546,14 +549,14 @@ struct
                      let val (u, _) = authLoginResponses
                        (case mech of Login { user, pass } => { user = user, pass = pass }
                                     | _ => { user = "", pass = "" })
-                     in (Auth (mech, AuthUser), [AUTH ("LOGIN", u)]) end
+                     in (Auth (mech, AuthUser), [AUTHRESP u]) end
                    else fail "AUTH LOGIN rejected"
                | (Login _, AuthUser) =>
                    if isPositive3 code then
                      let val (_, p) = authLoginResponses
                        (case mech of Login { user, pass } => { user = user, pass = pass }
                                     | _ => { user = "", pass = "" })
-                     in (Auth (mech, AuthPass), [AUTH ("LOGIN", p)]) end
+                     in (Auth (mech, AuthPass), [AUTHRESP p]) end
                    else fail "AUTH LOGIN user rejected"
                | (Login _, AuthPass) =>
                    if isPositive2 code then (MailFrom, [MAILFROM (#from session)])
