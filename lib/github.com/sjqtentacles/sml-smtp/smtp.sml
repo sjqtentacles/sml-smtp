@@ -56,6 +56,8 @@ struct
 
   (* ---- Commands ---- *)
 
+  exception Smtp of string
+
   datatype smtpCmd =
       EHLO of string
     | AUTH of string * string
@@ -78,19 +80,51 @@ struct
       else "<" ^ p ^ ">"
     end
 
-  fun encodeCmd cmd =
+  fun isLineBreakOrNul c = c = #"\r" orelse c = #"\n" orelse c = #"\000"
+
+  (* bracketPath, refusing a path that would not stay inside its brackets: a
+     space or an inner `<`/`>` outside a quoted local part. *)
+  fun wirePath p =
+    let
+      val b = bracketPath p
+      val last = String.size b - 1
+      fun ok (i, quoted) =
+        if i >= last then not quoted
+        else
+          case String.sub (b, i) of
+              #"\"" => ok (i + 1, not quoted)
+            | #"\\" => ok (if quoted then i + 2 else i + 1, quoted)
+            | c => (quoted orelse not (c = #" " orelse c = #"<" orelse c = #">"))
+                   andalso ok (i + 1, quoted)
+    in
+      if ok (1, false) then b else raise Smtp "malformed path"
+    end
+
+  fun wireDomain "" = raise Smtp "empty EHLO/HELO domain"
+    | wireDomain h = h
+
+  fun renderCmd cmd =
     case cmd of
-        EHLO h => "EHLO " ^ h
+        EHLO h => "EHLO " ^ wireDomain h
       | AUTH (mech, "") => "AUTH " ^ mech
       | AUTH (mech, resp) => "AUTH " ^ mech ^ " " ^ resp
-      | MAILFROM p => "MAIL FROM:" ^ bracketPath p
-      | RCPTTO p => "RCPT TO:" ^ bracketPath p
+      | MAILFROM p => "MAIL FROM:" ^ wirePath p
+      | RCPTTO p => "RCPT TO:" ^ wirePath p
       | DATA => "DATA"
       | QUIT => "QUIT"
       | RSET => "RSET"
       | STARTTLS => "STARTTLS"
       | NOOP => "NOOP"
-      | HELO h => "HELO " ^ h
+      | HELO h => "HELO " ^ wireDomain h
+
+  (* A command is one line: a line break in an argument would start another. *)
+  fun encodeCmd cmd =
+    let val line = renderCmd cmd
+    in
+      if CharVector.exists isLineBreakOrNul line
+      then raise Smtp "line break or NUL in command argument"
+      else line
+    end
 
   (* Unwrap angle brackets from a path, returning the inner address. "<>" -> "". *)
   fun unbracket p =
@@ -100,6 +134,18 @@ struct
          andalso String.sub (p, String.size p - 1) = #">"
       then String.substring (p, 1, String.size p - 2)
       else p
+    end
+
+  (* The path after a "FROM"/"TO" keyword of length n: a colon and a non-empty
+     path are required ("<>" is the null path). *)
+  fun pathAfter (arg, n) =
+    let val rest = trim (String.extract (arg, n, NONE))
+    in
+      if String.size rest > 0 andalso String.sub (rest, 0) = #":"
+      then case trim (String.extract (rest, 1, NONE)) of
+               "" => NONE
+             | path => SOME (unbracket path)
+      else NONE
     end
 
   (* Parse the verb (case-insensitive) and dispatch on argument shape. *)
@@ -125,26 +171,12 @@ struct
             (* MAIL FROM:<path> -- tolerate "MAIL FROM: <path>" *)
             (case toLower (trim (String.substring (arg, 0,
                           Int.min (4, String.size arg)))) of
-                 "from" =>
-                   let
-                     val rest = trim (String.extract (arg, 4, NONE))
-                     val path =
-                       if String.size rest > 0 andalso String.sub (rest, 0) = #":"
-                       then trim (String.extract (rest, 1, NONE))
-                       else rest
-                   in SOME (MAILFROM (unbracket path)) end
+                 "from" => Option.map MAILFROM (pathAfter (arg, 4))
                | _ => NONE)
         | "rcpt" =>
             (case toLower (trim (String.substring (arg, 0,
                           Int.min (2, String.size arg)))) of
-                 "to" =>
-                   let
-                     val rest = trim (String.extract (arg, 2, NONE))
-                     val path =
-                       if String.size rest > 0 andalso String.sub (rest, 0) = #":"
-                       then trim (String.extract (rest, 1, NONE))
-                       else rest
-                   in SOME (RCPTTO (unbracket path)) end
+                 "to" => Option.map RCPTTO (pathAfter (arg, 2))
                | _ => NONE)
         | _ => NONE
     end
@@ -153,18 +185,18 @@ struct
 
   type smtpReply = { code : int, text : string }
 
-  exception Smtp of string
-
   fun parseReply line =
     let
       val line = trim (stripCr line)
     in
-      if String.size line < 4 then NONE
+      if String.size line < 3 then NONE
       else
         let
           val codeStr = String.substring (line, 0, 3)
-          val sep = String.sub (line, 3)
-          val rest = String.extract (line, 4, NONE)
+          (* The text is optional, and so is the space before it. *)
+          val bare = String.size line = 3
+          val sep = if bare then #" " else String.sub (line, 3)
+          val rest = if bare then "" else String.extract (line, 4, NONE)
         in
           if List.all Char.isDigit (String.explode codeStr)
              andalso (sep = #" " orelse sep = #"-")
@@ -184,13 +216,29 @@ struct
 
   fun splitReplies block =
     let
-      val ls = lines block
-      (* The final line uses `code text`; earlier lines use `code-text`. *)
-      fun mk ls = List.mapPartial parseReply ls
+      (* Drop the empty field after the block's final newline. *)
+      val ls =
+        case List.rev (lines block) of
+            "" :: rest => List.rev rest
+          | _ => lines block
+      (* `cont` is the code of the preceding line when that line used
+         `code-text`, so this one belongs to the same reply. *)
+      fun go (_, []) = []
+        | go (cont, l :: rest) =
+            case parseReply l of
+                NONE => raise Smtp "malformed reply line"
+              | SOME (r as { code, ... }) =>
+                  if Option.getOpt (cont, code) <> code
+                  then raise Smtp "reply lines have different codes"
+                  else
+                    let
+                      val l = trim l
+                      val more = String.size l > 3 andalso String.sub (l, 3) = #"-"
+                    in r :: go (if more then SOME code else NONE, rest) end
     in
       case ls of
           [] => raise Smtp "empty reply block"
-        | _ => mk ls
+        | _ => go (NONE, ls)
     end
 
   (* ---- RFC 5322 date formatting ---- *)
@@ -242,13 +290,90 @@ struct
       body    : string,
       parts   : mimePart list }
 
-  (* Base64 of a fixed 16-byte boundary suffix. We generate a deterministic
-     boundary string; uniqueness within a message is all that's required. *)
-  fun mkBoundary () =
-    "----=_part_boundary_0001"
+  (* A deterministic boundary whose delimiter occurs in none of `texts` (the
+     preamble and the part bodies), as RFC 2046 section 5.1.1 requires. *)
+  fun mkBoundary texts =
+    let
+      fun try n =
+        let
+          val b = "----=_part_boundary_"
+                  ^ StringCvt.padLeft #"0" 4 (Int.toString n)
+        in
+          if List.exists (String.isSubstring ("--" ^ b)) texts
+          then try (n + 1) else b
+        end
+    in try 1 end
+
+  fun isWsp c = c = #" " orelse c = #"\t"
+
+  (* Header names are printable ASCII without a colon (RFC 5322 section 2.2). *)
+  fun checkName n =
+    if n <> "" andalso CharVector.all (fn c => c > #" " andalso c < #"\127"
+                                               andalso c <> #":") n
+    then () else raise Smtp "malformed header name"
+
+  (* No NUL, and no line break except a fold: CRLF, then white space, then
+     something other than white space on the same line. *)
+  fun checkValue v =
+    let
+      val n = String.size v
+      fun textAt i =
+        i < n andalso (if isWsp (String.sub (v, i)) then textAt (i + 1)
+                       else not (isLineBreakOrNul (String.sub (v, i))))
+      fun ok i =
+        i >= n orelse
+        (if String.sub (v, i) = #"\r"
+         then i + 2 < n andalso String.sub (v, i + 1) = #"\n"
+              andalso isWsp (String.sub (v, i + 2)) andalso textAt (i + 3)
+              andalso ok (i + 3)
+         else not (isLineBreakOrNul (String.sub (v, i))) andalso ok (i + 1))
+    in
+      if ok 0 then () else raise Smtp "line break or NUL in header value"
+    end
+
+  val maxLine = 998     (* RFC 5322 section 2.1.1, without the CRLF *)
+  val foldTarget = 78
+
+  (* Fold one over-long header line by inserting CRLF before white space, so
+     that unfolding gives the line back. No break is made before index `from`,
+     nor where a line would be left with nothing but white space. *)
+  fun foldLine from line =
+    let
+      val n = String.size line
+      fun textAfter i =
+        i < n andalso (not (isWsp (String.sub (line, i))) orelse textAfter (i + 1))
+      fun canBreak i =
+        i > from andalso isWsp (String.sub (line, i))
+        andalso not (isWsp (String.sub (line, i - 1))) andalso textAfter i
+      (* `best` is the last break seen since `start`, or `start` for none. *)
+      fun go (start, best, i, acc) =
+        if i >= n then List.rev (String.extract (line, start, NONE) :: acc)
+        else if best > start andalso i - start >= foldTarget
+        then go (best, best, i, String.substring (line, start, best - start) :: acc)
+        else go (start, if canBreak i then i else best, i + 1, acc)
+      val ls = go (0, 0, 0, [])
+    in
+      if List.exists (fn l => String.size l > maxLine) ls
+      then raise Smtp "header line too long to fold"
+      else String.concatWith "\r\n" ls
+    end
+
+  (* Check a header field; fold its value if a line is over the limit. *)
+  fun field (n, v) =
+    let
+      val () = checkName n
+      val () = checkValue v
+      val ls = String.fields (fn c => c = #"\n") (n ^ ": " ^ v)
+      fun fold (_, []) = []
+        | fold (from, l :: rest) =
+            let val l = stripCr l
+            in (if String.size l > maxLine then foldLine from l else l)
+               :: fold (0, rest) end
+      val whole = String.concatWith "\r\n" (fold (String.size n + 2, ls))
+    in (n, String.extract (whole, String.size n + 2, NONE)) end
 
   (* Build one header line "Name: value" plus CRLF. *)
-  fun hdr (n, v) = n ^ ": " ^ v ^ "\r\n"
+  fun hdr nv = let val (n, v) = field nv in n ^ ": " ^ v ^ "\r\n" end
 
   fun toString (msg : smtpMsg) =
     let
@@ -267,11 +392,14 @@ struct
         @ ccLine
         @ [ hdr ("Subject", #subject msg) ]
       val isMultipart = not (List.null (#parts msg))
+      val boundary =
+        if isMultipart then mkBoundary (#body msg :: List.map #body (#parts msg))
+        else ""
       val mimeHeader =
         if isMultipart then
           [ hdr ("MIME-Version", "1.0"),
             hdr ("Content-Type",
-                 "multipart/mixed; boundary=\"" ^ mkBoundary () ^ "\"") ]
+                 "multipart/mixed; boundary=\"" ^ boundary ^ "\"") ]
         else []
       val extraHeaders = List.map hdr (#headers msg)
       val headerBlock =
@@ -279,7 +407,6 @@ struct
     in
       if isMultipart then
         let
-          val boundary = mkBoundary ()
           (* Convert mimePart to Multipart.part shape. *)
           val parts =
             List.map
@@ -294,7 +421,7 @@ struct
                            | SOME (i, _) =>
                                (trim (String.substring (h', 0, i)),
                                 trim (String.extract (h', i + 1, NONE)))
-                     in (n, v) end) headers,
+                     in field (n, v) end) headers,
                   body = body })
               (#parts msg)
           val multipartBody = Multipart.build
@@ -390,8 +517,9 @@ struct
     in
       case state of
           Greeting =>
-            (* Expect 220 banner. *)
-            if isPositive2 code then (Ehlo, [EHLO (#client session)])
+            (* Expect 220 banner; with no reply yet, keep waiting for it. *)
+            if not (Option.isSome reply) then (Greeting, [])
+            else if isPositive2 code then (Ehlo, [EHLO (#client session)])
             else fail "greeting not 220"
 
         | Ehlo =>

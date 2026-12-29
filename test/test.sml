@@ -303,6 +303,139 @@ struct
       val (e2, ec2) = Smtp.step session Smtp.Greeting (SOME { code = 421, text = "not available" })
       val () = checkBool "4xx greeting -> Failed" (true,
         case e2 of Smtp.Failed _ => true | _ => false)
+
+      fun raisesSmtp name f =
+        checkBool name (true, (ignore (f ()); false) handle Smtp.Smtp _ => true)
+
+      val () = section "greeting with no reply yet"
+      val () = checkBool "Greeting + NONE keeps waiting"
+        (true, Smtp.step session Smtp.Greeting NONE = (Smtp.Greeting, []))
+
+      val () = section "replies without text; malformed blocks"
+      fun reply name (line, expected) =
+        checkBool name (true, Smtp.parseReply line = expected)
+      val () = reply "code alone" ("250", SOME { code = 250, text = "" })
+      val () = reply "code and space" ("250 \r\n", SOME { code = 250, text = "" })
+      val () = reply "code and hyphen" ("250-", SOME { code = 250, text = "" })
+      val () = reply "two digits -> NONE" ("25", NONE)
+      val () = reply "four digits -> NONE" ("2500", NONE)
+      val () = checkIntList "block ending in a bare code" ([250, 250],
+        List.map #code (Smtp.splitReplies "250-a\r\n250\r\n"))
+      val () = checkIntList "LF block without a final newline" ([250, 250],
+        List.map #code (Smtp.splitReplies "250-a\n250 b"))
+      val () = raisesSmtp "malformed line raises"
+        (fn () => Smtp.splitReplies "250-a\r\ngarbage\r\n250 b\r\n")
+      val () = raisesSmtp "empty block raises" (fn () => Smtp.splitReplies "")
+      val () = raisesSmtp "differing codes raise"
+        (fn () => Smtp.splitReplies "250-a\r\n550 b\r\n")
+
+      val () = section "command arguments that would not stay on their line"
+      fun badCmd name cmd = raisesSmtp name (fn () => Smtp.encodeCmd cmd)
+      val () = badCmd "CRLF in RCPT TO" (Smtp.RCPTTO "<a@b>\r\nMAIL FROM:<x@y>")
+      val () = badCmd "LF in MAIL FROM" (Smtp.MAILFROM "a@b\nQUIT:x")
+      val () = badCmd "CR in EHLO" (Smtp.EHLO "h\rQUIT")
+      val () = badCmd "NUL in AUTH" (Smtp.AUTH ("PLAIN", "a\000b"))
+      val () = badCmd "space in path" (Smtp.RCPTTO "a@b SIZE=1")
+      val () = badCmd "inner > in path" (Smtp.MAILFROM "<a@b> SIZE=1>")
+      val () = badCmd "unclosed quote in path" (Smtp.MAILFROM "\"a@b")
+      val () = badCmd "empty EHLO domain" (Smtp.EHLO "")
+      val () = badCmd "empty HELO domain" (Smtp.HELO "")
+      val () = checkString "quoted local part may hold space and >"
+        ("RCPT TO:<\"a >b\"@c>", Smtp.encodeCmd (Smtp.RCPTTO "\"a >b\"@c"))
+
+      val () = section "MAIL/RCPT need a colon and a path"
+      fun badLine line =
+        checkBool (line ^ " -> NONE") (true, Smtp.parseCmd line = NONE)
+      val () = List.app badLine
+        ["MAIL FROMAGE:<x@y>", "MAIL FROM", "MAIL FROM:", "RCPT TO",
+         "RCPT TO:", "RCPT TOM:<x@y>"]
+      val () = checkBool "space after the colon is still accepted"
+        (true, Smtp.parseCmd "MAIL FROM: <a@b>" = SOME (Smtp.MAILFROM "a@b"))
+
+      val () = section "header values and names"
+      fun msg { to, subject, headers, body, parts } =
+        Smtp.toString { from = "a@example.com", to = to, cc = [],
+                        subject = subject, date = "d", headers = headers,
+                        body = body, parts = parts }
+      fun withSubject s =
+        msg { to = ["b@example.com"], subject = s, headers = [], body = "b",
+              parts = [] }
+      fun withHeader h =
+        msg { to = ["b@example.com"], subject = "s", headers = [h], body = "b",
+              parts = [] }
+      fun withPart h =
+        msg { to = ["b@example.com"], subject = "s", headers = [], body = "",
+              parts = [{ headers = [h], body = "p" }] }
+      val () = raisesSmtp "CRLF in subject"
+        (fn () => withSubject "x\r\nBcc: eve@example.com")
+      val () = raisesSmtp "LF in subject" (fn () => withSubject "x\ny")
+      val () = raisesSmtp "NUL in subject" (fn () => withSubject "x\000y")
+      val () = raisesSmtp "trailing CRLF in subject" (fn () => withSubject "x\r\n")
+      val () = raisesSmtp "blank fold in subject"
+        (fn () => withSubject "x\r\n \r\n y")
+      val () = raisesSmtp "CRLF in recipient"
+        (fn () => msg { to = ["b@example.com\r\nX: y"], subject = "s",
+                        headers = [], body = "b", parts = [] })
+      val () = raisesSmtp "colon in header name" (fn () => withHeader ("A:b", "c"))
+      val () = raisesSmtp "space in header name" (fn () => withHeader ("A b", "c"))
+      val () = raisesSmtp "empty header name" (fn () => withHeader ("", "c"))
+      val () = raisesSmtp "CRLF in part header"
+        (fn () => withPart "Content-Type: text/plain\r\nX: y")
+      val () = checkBool "already folded value is kept"
+        (true, String.isSubstring "\r\nX: a;\r\n b=c\r\n"
+                 (withHeader ("X", "a;\r\n b=c")))
+      val () = checkBool "folded part header is kept"
+        (true, String.isSubstring "\r\nContent-Type: a/b;\r\n c=d\r\n"
+                 (withPart "Content-Type: a/b;\r\n c=d"))
+
+      val () = section "boundary absent from the content"
+      fun boundaryOf (body, bodies) =
+        let
+          val w = msg { to = ["b@example.com"], subject = "s", headers = [],
+                        body = body,
+                        parts = List.map (fn b => { headers = [], body = b }) bodies }
+          fun after i =
+            if String.isPrefix "boundary=\"" (String.extract (w, i, NONE))
+            then i + 10 else after (i + 1)
+          val i = after 0
+        in hd (String.fields (fn c => c = #"\"") (String.extract (w, i, NONE))) end
+      val b1 = boundaryOf ("", ["x"])
+      val b2 = boundaryOf ("", ["x", "--" ^ b1 ^ "--\r\n"])
+      val b3 = boundaryOf ("--" ^ b1, ["--" ^ b2])
+      val () = checkString "default boundary unchanged"
+        ("----=_part_boundary_0001", b1)
+      val () = checkString "skips one used in a part"
+        ("----=_part_boundary_0002", b2)
+      val () = checkString "skips those used in preamble and part"
+        ("----=_part_boundary_0003", b3)
+
+      val () = section "header folding"
+      fun wireLines w = String.tokens (fn c => c = #"\r" orelse c = #"\n") w
+      fun longest w = List.foldl Int.max 0 (List.map String.size (wireLines w))
+      fun unfold w =
+        let
+          fun go (#"\r" :: #"\n" :: (cs as #" " :: _)) = go cs
+            | go (c :: cs) = c :: go cs
+            | go [] = []
+        in String.implode (go (String.explode w)) end
+      val many = List.tabulate (60, fn i =>
+        "user" ^ StringCvt.padLeft #"0" 2 (Int.toString i) ^ "@example.com")
+      val folded = msg { to = many, subject = "s", headers = [], body = "b",
+                         parts = [] }
+      val () = checkBool "60 recipients: no line over 78" (true, longest folded <= 78)
+      val () = checkBool "60 recipients: unfolds to the same line"
+        (true, String.isSubstring
+                 ("\r\nTo: " ^ String.concatWith ", " many ^ "\r\n")
+                 (unfold folded))
+      fun chars n = CharVector.tabulate (n, fn _ => #"x")
+      val () = checkInt "998-character line is left alone"
+        (998, longest (withSubject (chars 487 ^ " " ^ chars 501)))
+      val () = checkInt "999-character line is folded"
+        (502, longest (withSubject (chars 488 ^ " " ^ chars 501)))
+      val () = checkInt "998-character line without spaces"
+        (998, longest (withSubject (chars 989)))
+      val () = raisesSmtp "999-character line without spaces"
+        (fn () => withSubject (chars 990))
     in
       ()
     end
