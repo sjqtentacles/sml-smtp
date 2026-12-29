@@ -18,11 +18,9 @@ struct
           Smtp.HELO "client.local",
           Smtp.AUTH ("PLAIN", "AGFsaWNlAGVjcmV0"),
           Smtp.AUTH ("LOGIN", ""),
-          Smtp.MAILFROM ("alice@example.com", []),
-          Smtp.MAILFROM ("", []),
-          Smtp.MAILFROM ("alice@example.com", [("SIZE", SOME "1000"), ("SMTPUTF8", NONE)]),
-          Smtp.RCPTTO ("bob@example.com", [("NOTIFY", SOME "NEVER")]),
-          Smtp.RCPTTO ("bob@example.com", []),
+          Smtp.MAILFROM "alice@example.com",
+          Smtp.MAILFROM "",
+          Smtp.RCPTTO "bob@example.com",
           Smtp.DATA,
           Smtp.QUIT,
           Smtp.RSET,
@@ -39,13 +37,13 @@ struct
       val () = checkString "EHLO wire form"
         ("EHLO mail.example.com", Smtp.encodeCmd (Smtp.EHLO "mail.example.com"))
       val () = checkString "MAIL FROM null path"
-        ("MAIL FROM:<>", Smtp.encodeCmd (Smtp.MAILFROM ("<>", [])))
+        ("MAIL FROM:<>", Smtp.encodeCmd (Smtp.MAILFROM "<>"))
       val () = checkString "MAIL FROM brackets added"
         ("MAIL FROM:<alice@example.com>",
-         Smtp.encodeCmd (Smtp.MAILFROM ("alice@example.com", [])))
+         Smtp.encodeCmd (Smtp.MAILFROM "alice@example.com"))
       val () = checkString "RCPT TO brackets added"
         ("RCPT TO:<bob@example.com>",
-         Smtp.encodeCmd (Smtp.RCPTTO ("bob@example.com", [])))
+         Smtp.encodeCmd (Smtp.RCPTTO "bob@example.com"))
       val () = checkString "AUTH LOGIN no initial response"
         ("AUTH LOGIN", Smtp.encodeCmd (Smtp.AUTH ("LOGIN", "")))
 
@@ -193,14 +191,14 @@ struct
       val (s2, c2) = Smtp.step session s1 (SOME { code = 250, text = "OK" })
       val () = checkString "Ehlo->MailFrom sends MAIL FROM"
         ("MAIL FROM:<alice@example.com>",
-         case c2 of [Smtp.MAILFROM (p, [])] => "MAIL FROM:<" ^ p ^ ">" | _ => "WRONG")
+         case c2 of [Smtp.MAILFROM p] => "MAIL FROM:<" ^ p ^ ">" | _ => "WRONG")
       val () = checkBool "Ehlo->MailFrom state" (true, s2 = Smtp.MailFrom)
 
       (* MailFrom: 250 -> send RCPT TO for first recipient. *)
       val (s3, c3) = Smtp.step session s2 (SOME { code = 250, text = "OK" })
       val () = checkString "MailFrom->RcptTo sends first RCPT"
         ("RCPT TO:<bob@example.com>",
-         case c3 of [Smtp.RCPTTO (p, [])] => "RCPT TO:<" ^ p ^ ">" | _ => "WRONG")
+         case c3 of [Smtp.RCPTTO p] => "RCPT TO:<" ^ p ^ ">" | _ => "WRONG")
       val () = case s3 of Smtp.RcptTo rest =>
                  checkStringList "RcptTo remaining" (["carol@example.com","dave@example.com"], rest)
                | _ => checkBool "MailFrom->RcptTo state" (true, false)
@@ -209,13 +207,13 @@ struct
       val (s4, c4) = Smtp.step session s3 (SOME { code = 250, text = "OK" })
       val () = checkString "RcptTo->RcptTo sends second RCPT"
         ("RCPT TO:<carol@example.com>",
-         case c4 of [Smtp.RCPTTO (p, [])] => "RCPT TO:<" ^ p ^ ">" | _ => "WRONG")
+         case c4 of [Smtp.RCPTTO p] => "RCPT TO:<" ^ p ^ ">" | _ => "WRONG")
 
       (* RcptTo #3: 250 -> send last RCPT. *)
       val (s5, c5) = Smtp.step session s4 (SOME { code = 250, text = "OK" })
       val () = checkString "RcptTo->RcptTo sends third RCPT"
         ("RCPT TO:<dave@example.com>",
-         case c5 of [Smtp.RCPTTO (p, [])] => "RCPT TO:<" ^ p ^ ">" | _ => "WRONG")
+         case c5 of [Smtp.RCPTTO p] => "RCPT TO:<" ^ p ^ ">" | _ => "WRONG")
 
       (* RcptTo done: 250 -> send DATA. *)
       val (s6, c6) = Smtp.step session s5 (SOME { code = 250, text = "OK" })
@@ -258,7 +256,7 @@ struct
       val () = checkBool "auth Auth->MailFrom state" (true, a3 = Smtp.MailFrom)
       val () = checkString "auth sends MAIL FROM"
         ("MAIL FROM:<alice@example.com>",
-         case ac3 of [Smtp.MAILFROM (p, [])] => "MAIL FROM:<" ^ p ^ ">" | _ => "WRONG")
+         case ac3 of [Smtp.MAILFROM p] => "MAIL FROM:<" ^ p ^ ">" | _ => "WRONG")
 
       val () = section "AUTH LOGIN full session"
 
@@ -335,18 +333,18 @@ struct
 
       val () = section "command arguments that would not stay on their line"
       fun badCmd name cmd = raisesSmtp name (fn () => Smtp.encodeCmd cmd)
-      val () = badCmd "CRLF in RCPT TO" (Smtp.RCPTTO ("<a@b>\r\nMAIL FROM:<x@y>", []))
-      val () = badCmd "LF in MAIL FROM" (Smtp.MAILFROM ("a@b\nQUIT:x", []))
+      val () = badCmd "CRLF in RCPT TO" (Smtp.RCPTTO "<a@b>\r\nMAIL FROM:<x@y>")
+      val () = badCmd "LF in MAIL FROM" (Smtp.MAILFROM "a@b\nQUIT:x")
       val () = badCmd "CR in EHLO" (Smtp.EHLO "h\rQUIT")
       val () = badCmd "CRLF in an AUTH answer" (Smtp.AUTHRESP "YQ==\r\nQUIT")
       val () = badCmd "NUL in AUTH" (Smtp.AUTH ("PLAIN", "a\000b"))
-      val () = badCmd "space in path" (Smtp.RCPTTO ("a@b SIZE=1", []))
-      val () = badCmd "inner > in path" (Smtp.MAILFROM ("<a@b> SIZE=1>", []))
-      val () = badCmd "unclosed quote in path" (Smtp.MAILFROM ("\"a@b", []))
+      val () = badCmd "space in path" (Smtp.RCPTTO "a@b SIZE=1")
+      val () = badCmd "inner > in path" (Smtp.MAILFROM "<a@b> SIZE=1>")
+      val () = badCmd "unclosed quote in path" (Smtp.MAILFROM "\"a@b")
       val () = badCmd "empty EHLO domain" (Smtp.EHLO "")
       val () = badCmd "empty HELO domain" (Smtp.HELO "")
       val () = checkString "quoted local part may hold space and >"
-        ("RCPT TO:<\"a >b\"@c>", Smtp.encodeCmd (Smtp.RCPTTO ("\"a >b\"@c", [])))
+        ("RCPT TO:<\"a >b\"@c>", Smtp.encodeCmd (Smtp.RCPTTO "\"a >b\"@c"))
 
       val () = section "MAIL/RCPT need a colon and a path"
       fun badLine line =
@@ -355,13 +353,13 @@ struct
         ["MAIL FROMAGE:<x@y>", "MAIL FROM", "MAIL FROM:", "RCPT TO",
          "RCPT TO:", "RCPT TOM:<x@y>"]
       val () = checkBool "space after the colon is still accepted"
-        (true, Smtp.parseCmd "MAIL FROM: <a@b>" = SOME (Smtp.MAILFROM ("a@b", [])))
+        (true, Smtp.parseCmd "MAIL FROM: <a@b>" = SOME (Smtp.MAILFROM "a@b"))
 
       val () = section "MAIL/RCPT parameters"
       fun parses (line, expected) =
-        checkBool ("parse " ^ line) (true, Smtp.parseCmd line = expected)
-      fun mail (p, ps) = SOME (Smtp.MAILFROM (p, ps))
-      fun rcpt (p, ps) = SOME (Smtp.RCPTTO (p, ps))
+        checkBool ("parse " ^ line) (true, Smtp.parseCmdParams line = expected)
+      fun mail (p, ps) = SOME (Smtp.MAILFROM p, ps)
+      fun rcpt (p, ps) = SOME (Smtp.RCPTTO p, ps)
       val () = List.app parses
         [ ("MAIL FROM:<a@b> SIZE=1000", mail ("a@b", [("SIZE", SOME "1000")])),
           ("mail from: <a@b>  BODY=8BITMIME   SMTPUTF8 ",
@@ -374,7 +372,15 @@ struct
                          ("ORCPT", SOME "rfc822;a@b")])),
           ("RCPT TO:<\"a> b\"@c> X-Y", rcpt ("\"a> b\"@c", [("X-Y", NONE)])),
           ("RCPT TO:<\"a\\\"> b\"@c>", rcpt ("\"a\\\"> b\"@c", [])),
-          ("RCPT TO:<@x,@y:a@b>", rcpt ("@x,@y:a@b", [])) ]
+          ("RCPT TO:<@x,@y:a@b>", rcpt ("@x,@y:a@b", [])),
+          ("RCPT TO:<Postmaster>", rcpt ("Postmaster", [])),
+          ("QUIT", SOME (Smtp.QUIT, [])) ]
+      val () = checkBool "parseCmd gives the path without the parameters"
+        (true, Smtp.parseCmd "MAIL FROM:<a@b> SIZE=1000" = SOME (Smtp.MAILFROM "a@b"))
+      val () = checkString "encode RCPT TO parameters" ("RCPT TO:<a@b> NOTIFY=NEVER",
+        Smtp.encodeCmdParams (Smtp.RCPTTO "a@b", [("NOTIFY", SOME "NEVER")]))
+      val () = raisesSmtp "parameters on DATA"
+        (fn () => Smtp.encodeCmdParams (Smtp.DATA, [("SIZE", SOME "1")]))
       val () = List.app badLine
         ["RCPT TO:<>", "RCPT TO:<> NOTIFY=NEVER", "MAIL FROM:<a@b", "MAIL FROM:a@b>",
          "MAIL FROM:<a@b>SIZE=1", "MAIL FROM:<a@b> SIZE=", "MAIL FROM:<a@b> =1",
@@ -382,18 +388,18 @@ struct
          "MAIL FROM:<a@b> <c@d>", "MAIL FROM:<a b>", "MAIL FROM:<<a@b>>",
          "MAIL FROM:<\"a@b>"]
       val () = checkString "encode parameters" ("MAIL FROM:<a@b> SIZE=1000 SMTPUTF8",
-        Smtp.encodeCmd (Smtp.MAILFROM ("a@b", [("SIZE", SOME "1000"), ("SMTPUTF8", NONE)])))
+        Smtp.encodeCmdParams (Smtp.MAILFROM "a@b", [("SIZE", SOME "1000"), ("SMTPUTF8", NONE)]))
       val () = checkString "encode null path with a parameter" ("MAIL FROM:<> SIZE=1",
-        Smtp.encodeCmd (Smtp.MAILFROM ("", [("SIZE", SOME "1")])))
-      fun badParam (name, p) = badCmd name (Smtp.MAILFROM ("a@b", [p]))
+        Smtp.encodeCmdParams (Smtp.MAILFROM "", [("SIZE", SOME "1")]))
+      fun badParam (name, p) = raisesSmtp name (fn () => Smtp.encodeCmdParams (Smtp.MAILFROM "a@b", [p]))
       val () = List.app badParam
         [ ("space in a value", ("SIZE", SOME "1 X=2")), ("CRLF in a value", ("SIZE", SOME "1\r\nQUIT")),
           ("empty value", ("SIZE", SOME "")), ("= in a value", ("SIZE", SOME "1=2")),
           ("empty keyword", ("", NONE)), ("space in a keyword", ("A B", NONE)),
           ("CRLF in a keyword", ("A\r\nQUIT", NONE)) ]
-      val () = badCmd "empty RCPT TO path" (Smtp.RCPTTO ("", []))
-      val () = badCmd "null RCPT TO path" (Smtp.RCPTTO ("<>", []))
-      val () = badCmd "tab in path" (Smtp.RCPTTO ("a\tb@c", []))
+      val () = badCmd "empty RCPT TO path" (Smtp.RCPTTO "")
+      val () = badCmd "null RCPT TO path" (Smtp.RCPTTO "<>")
+      val () = badCmd "tab in path" (Smtp.RCPTTO "a\tb@c")
 
       val () = section "header values and names"
       fun msg { to, subject, headers, body, parts } =

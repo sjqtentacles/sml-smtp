@@ -48,16 +48,12 @@ sig
 
   (* ---- Commands (RFC 5321 section 4.1) ---- *)
 
-  (* An ESMTP parameter `KEYWORD` or `KEYWORD=value`, such as
-     ("SIZE", SOME "1000"). Keywords keep the case they were given in. *)
-  type param = string * string option
-
   datatype smtpCmd =
       EHLO of string                          (* client hostname              *)
     | AUTH of string * string                 (* mechanism, initial response  *)
     | AUTHRESP of string                      (* answer to a 334 challenge    *)
-    | MAILFROM of string * param list         (* reverse-path, "" if null     *)
-    | RCPTTO of string * param list           (* forward-path                 *)
+    | MAILFROM of string                      (* reverse-path, "" if null     *)
+    | RCPTTO of string                        (* forward-path                 *)
     | DATA
     | QUIT
     | RSET
@@ -67,24 +63,36 @@ sig
 
   (* Encode a command to its wire form WITHOUT the trailing CRLF. The path
      of MAILFROM/RCPTTO is enclosed in `<>` unless it already is or is the
-     null path `<>` (passed as such or as ""); each parameter follows after a
-     space. AUTH's initial response is appended after
-     a single space; an empty response means "no initial response" (AUTH LOGIN
+     null path `<>` (passed as such or as ""). AUTH's initial response is
+     appended after a single space; an empty response means "no initial response" (AUTH LOGIN
      first step), in which case nothing follows the mechanism. AUTHRESP is the
      Base64 text alone, with no verb (RFC 4954 section 4). Raises Smtp on a
      CR, LF or NUL in any argument, on a path with white space or an inner `<`
-     or `>` outside a quoted string, on an empty RCPTTO path, on a malformed
-     parameter, and on an empty EHLO/HELO domain. *)
+     or `>` outside a quoted string, on an empty RCPTTO path, and on an
+     empty EHLO/HELO domain. *)
   val encodeCmd : smtpCmd -> string
 
   (* Parse a single command line (case-insensitive verb, case-preserving
      argument). NONE on an unrecognized verb or a structurally malformed line,
      such as a MAIL FROM or RCPT TO without a colon and a path, with a malformed
      path or parameter, or RCPT TO:<>. The path of MAILFROM/RCPTTO is returned
-     without its angle brackets. Do not pass it
+     without its angle brackets; parameters after it are checked but not
+     returned, see parseCmdParams. Do not pass it
      the client's answer to a 334 challenge: that has no verb, and Base64 text
      such as `QUIT` would read as a command. *)
   val parseCmd : string -> smtpCmd option
+
+  (* An ESMTP parameter `KEYWORD` or `KEYWORD=value` of MAIL FROM or RCPT TO,
+     such as ("SIZE", SOME "1000"). Keywords keep the case they were given in. *)
+  type param = string * string option
+
+  (* parseCmd together with the parameters, in order; [] for other commands. *)
+  val parseCmdParams : string -> (smtpCmd * param list) option
+
+  (* encodeCmd with parameters, each written after a space. Also raises Smtp on a
+     malformed parameter, and on parameters for a command other than MAILFROM
+     and RCPTTO. *)
+  val encodeCmdParams : smtpCmd * param list -> string
 
   (* ---- Replies (RFC 5321 section 4.2) ---- *)
 

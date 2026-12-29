@@ -62,8 +62,9 @@ val msg =
     parts = [] }
 val wire = Smtp.toString msg
 
-(* MAIL FROM and RCPT TO carry a path and a list of ESMTP parameters. *)
-val line = Smtp.encodeCmd (Smtp.MAILFROM ("alice@example.com", [("SIZE", SOME "1000")]))
+(* MAIL FROM and RCPT TO with ESMTP parameters; parseCmdParams reads them back. *)
+val line = Smtp.encodeCmdParams
+             (Smtp.MAILFROM "alice@example.com", [("SIZE", SOME "1000")])
 (* "MAIL FROM:<alice@example.com> SIZE=1000" *)
 
 (* AUTH PLAIN payload. *)
@@ -93,7 +94,7 @@ encodeCmd:
   MAIL FROM:<alice@example.com>
   RCPT TO:<bob@example.com>
 
-parseCmd round-trip:
+parseCmdParams round-trip:
   "MAIL FROM:<alice@example.com> SIZE=1000" -> MAIL FROM:<alice@example.com> SIZE=1000
 
 parseReply:

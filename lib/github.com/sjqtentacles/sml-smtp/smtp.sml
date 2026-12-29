@@ -58,14 +58,12 @@ struct
 
   exception Smtp of string
 
-  type param = string * string option
-
   datatype smtpCmd =
       EHLO of string
     | AUTH of string * string
     | AUTHRESP of string
-    | MAILFROM of string * param list
-    | RCPTTO of string * param list
+    | MAILFROM of string
+    | RCPTTO of string
     | DATA
     | QUIT
     | RSET
@@ -110,6 +108,8 @@ struct
       else raise Smtp "malformed path"
     end
 
+  type param = string * string option
+
   (* RFC 5321 section 4.1.2: a keyword is letters, digits and inner hyphens; a
      value is one or more characters other than "=", space and controls. *)
   fun okParam (k, v) =
@@ -138,11 +138,11 @@ struct
       | AUTHRESP resp => resp
       | AUTH (mech, "") => "AUTH " ^ mech
       | AUTH (mech, resp) => "AUTH " ^ mech ^ " " ^ resp
-      | MAILFROM (p, ps) => "MAIL FROM:" ^ wirePath p ^ wireParams ps
-      | RCPTTO (p, ps) =>
+      | MAILFROM p => "MAIL FROM:" ^ wirePath p
+      | RCPTTO p =>
           (case wirePath p of
                "<>" => raise Smtp "empty forward-path"
-             | b => "RCPT TO:" ^ b ^ wireParams ps)
+             | b => "RCPT TO:" ^ b)
       | DATA => "DATA"
       | QUIT => "QUIT"
       | RSET => "RSET"
@@ -151,13 +151,21 @@ struct
       | HELO h => "HELO " ^ wireDomain h
 
   (* A command is one line: a line break in an argument would start another. *)
-  fun encodeCmd cmd =
-    let val line = renderCmd cmd
+  fun encodeCmdParams (cmd, params) =
+    let
+      val () = case (cmd, params) of
+                   (_, []) => ()
+                 | (MAILFROM _, _) => ()
+                 | (RCPTTO _, _) => ()
+                 | _ => raise Smtp "only MAIL FROM and RCPT TO take parameters"
+      val line = renderCmd cmd ^ wireParams params
     in
       if CharVector.exists isLineBreakOrNul line
       then raise Smtp "line break or NUL in command argument"
       else line
     end
+
+  fun encodeCmd cmd = encodeCmdParams (cmd, [])
 
   (* "KEYWORD" or "KEYWORD=value" *)
   fun parseParam s =
@@ -208,29 +216,30 @@ struct
     end
 
   (* Parse the verb (case-insensitive) and dispatch on argument shape. *)
-  fun parseCmd line =
+  fun parseCmdParams line =
     let
       val line = trim (stripCr line)
       val (verb, arg) = wordAndRest line
       val v = toLower verb
+      fun plain cmd = SOME (cmd, [])
     in
       case v of
-          "ehlo" => SOME (EHLO arg)
-        | "helo" => SOME (HELO arg)
-        | "data" => SOME DATA
-        | "quit" => SOME QUIT
-        | "rset" => SOME RSET
-        | "starttls" => SOME STARTTLS
-        | "noop" => SOME NOOP
+          "ehlo" => plain (EHLO arg)
+        | "helo" => plain (HELO arg)
+        | "data" => plain DATA
+        | "quit" => plain QUIT
+        | "rset" => plain RSET
+        | "starttls" => plain STARTTLS
+        | "noop" => plain NOOP
         | "auth" =>
             let val (m, r) = wordAndRest arg
             in if m = "" then NONE
-               else SOME (AUTH (String.map Char.toUpper m, r)) end
+               else plain (AUTH (String.map Char.toUpper m, r)) end
         | "mail" =>
             (* MAIL FROM:<path> [params] -- tolerate "MAIL FROM: <path>" *)
             (case toLower (trim (String.substring (arg, 0,
                           Int.min (4, String.size arg)))) of
-                 "from" => Option.map MAILFROM (pathAfter (arg, 4))
+                 "from" => Option.map (fn (p, ps) => (MAILFROM p, ps)) (pathAfter (arg, 4))
                | _ => NONE)
         | "rcpt" =>
             (case toLower (trim (String.substring (arg, 0,
@@ -238,10 +247,12 @@ struct
                  "to" =>
                    (case pathAfter (arg, 2) of
                         SOME ("", _) => NONE   (* only MAIL has a null path *)
-                      | r => Option.map RCPTTO r)
+                      | r => Option.map (fn (p, ps) => (RCPTTO p, ps)) r)
                | _ => NONE)
         | _ => NONE
     end
+
+  fun parseCmd line = Option.map #1 (parseCmdParams line)
 
   (* ---- Replies ---- *)
 
@@ -590,7 +601,7 @@ struct
             if isPositive2 code then
               (afterEhlo session,
                case #mech session of
-                   NONE => [MAILFROM (#from session, [])]
+                   NONE => [MAILFROM (#from session)]
                  | SOME (Plain { user, pass }) =>
                      [AUTH ("PLAIN", authPlain { user = user, pass = pass })]
                  | SOME (Login _) =>
@@ -601,7 +612,7 @@ struct
             (case (mech, step') of
                  (Plain _, AuthInit) =>
                    (* AUTH PLAIN with initial response: expect 235. *)
-                   if isPositive2 code then (MailFrom, [MAILFROM (#from session, [])])
+                   if isPositive2 code then (MailFrom, [MAILFROM (#from session)])
                    else fail "AUTH PLAIN failed"
                | (Login _, AuthInit) =>
                    (* Sent "AUTH LOGIN", expect 334 challenge. *)
@@ -619,7 +630,7 @@ struct
                      in (Auth (mech, AuthPass), [AUTHRESP p]) end
                    else fail "AUTH LOGIN user rejected"
                | (Login _, AuthPass) =>
-                   if isPositive2 code then (MailFrom, [MAILFROM (#from session, [])])
+                   if isPositive2 code then (MailFrom, [MAILFROM (#from session)])
                    else fail "AUTH LOGIN pass rejected"
                | _ => fail "inconsistent auth state")
 
@@ -627,14 +638,14 @@ struct
             if isPositive2 code then
               (case #rcpts session of
                    [] => fail "no recipients"
-                 | r :: rest => (RcptTo rest, [RCPTTO (r, [])]))
+                 | r :: rest => (RcptTo rest, [RCPTTO r]))
             else fail "MAIL FROM rejected"
 
         | RcptTo remaining =>
             if isPositive2 code then
               (case remaining of
                    [] => (Data, [DATA])
-                 | r :: rest => (RcptTo rest, [RCPTTO (r, [])]))
+                 | r :: rest => (RcptTo rest, [RCPTTO r]))
             else fail "RCPT TO rejected"
 
         | Data =>

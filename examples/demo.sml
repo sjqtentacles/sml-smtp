@@ -7,14 +7,14 @@ structure S = Smtp
 val () = print "encodeCmd:\n"
 val () = app (fn c => print ("  " ^ S.encodeCmd c ^ "\n"))
   [ S.EHLO "mail.example.com"
-  , S.MAILFROM ("alice@example.com", [])
-  , S.RCPTTO ("bob@example.com", [])
+  , S.MAILFROM "alice@example.com"
+  , S.RCPTTO "bob@example.com"
   ]
 
-val () = print "\nparseCmd round-trip:\n"
-val line = S.encodeCmd (S.MAILFROM ("alice@example.com", [("SIZE", SOME "1000")]))
+val () = print "\nparseCmdParams round-trip:\n"
+val line = S.encodeCmdParams (S.MAILFROM "alice@example.com", [("SIZE", SOME "1000")])
 val () = print ("  \"" ^ line ^ "\" -> "
-                ^ S.encodeCmd (valOf (S.parseCmd line)) ^ "\n")
+                ^ S.encodeCmdParams (valOf (S.parseCmdParams line)) ^ "\n")
 
 val () = print "\nparseReply:\n"
 val {code, text} = valOf (S.parseReply "250 OK")
