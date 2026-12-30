@@ -13,8 +13,8 @@ payloads) and [`sml-mime`](https://github.com/sjqtentacles/sml-mime)
 ## Features
 
 - `SmtpCmd` — encode/decode for `EHLO`, `AUTH` (and, encode only, the bare
-  Base64 answers to its challenges), `MAIL FROM`, `RCPT TO`, `DATA`,
-  `QUIT`, `RSET`, `STARTTLS`, `NOOP`, `HELO`.
+  Base64 answers to its challenges), `MAIL FROM` and
+  `RCPT TO` with their parameters (`SIZE=1000`), `DATA`, `QUIT`, `RSET`, `STARTTLS`, `NOOP`, `HELO`.
 - `SmtpResp` — reply code + text parsing; multi-line reply splitting
   (RFC 5321 section 4.2.1 `-` vs space separators).
 - `SmtpMsg` — RFC 5322 message assembly with conventional header ordering,
@@ -62,6 +62,11 @@ val msg =
     parts = [] }
 val wire = Smtp.toString msg
 
+(* MAIL FROM and RCPT TO with ESMTP parameters; parseCmdParams reads them back. *)
+val line = Smtp.encodeCmdParams
+             (Smtp.MAILFROM "alice@example.com", [("SIZE", SOME "1000")])
+(* "MAIL FROM:<alice@example.com> SIZE=1000" *)
+
 (* AUTH PLAIN payload. *)
 val token = Smtp.authPlain { user = "alice", pass = "secret" }
 
@@ -89,8 +94,8 @@ encodeCmd:
   MAIL FROM:<alice@example.com>
   RCPT TO:<bob@example.com>
 
-parseCmd round-trip:
-  "MAIL FROM:<alice@example.com>" -> MAIL FROM:<alice@example.com>
+parseCmdParams round-trip:
+  "MAIL FROM:<alice@example.com> SIZE=1000" -> MAIL FROM:<alice@example.com> SIZE=1000
 
 parseReply:
   "250 OK" -> code=250 text="OK"

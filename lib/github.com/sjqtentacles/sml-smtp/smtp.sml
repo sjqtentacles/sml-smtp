@@ -83,23 +83,51 @@ struct
 
   fun isLineBreakOrNul c = c = #"\r" orelse c = #"\n" orelse c = #"\000"
 
-  (* bracketPath, refusing a path that would not stay inside its brackets: a
-     space or an inner `<`/`>` outside a quoted local part. *)
-  fun wirePath p =
+  (* The index of the first white space, `<` or `>` outside a quoted string, at
+     or after i; the size of s if there is none; NONE for an unclosed quote. *)
+  fun pathEnd (s, i) =
     let
-      val b = bracketPath p
-      val last = String.size b - 1
-      fun ok (i, quoted) =
-        if i >= last then not quoted
+      val n = String.size s
+      fun go (i, quoted) =
+        if i >= n then (if quoted then NONE else SOME n)
         else
-          case String.sub (b, i) of
-              #"\"" => ok (i + 1, not quoted)
-            | #"\\" => ok (if quoted then i + 2 else i + 1, quoted)
-            | c => (quoted orelse not (c = #" " orelse c = #"<" orelse c = #">"))
-                   andalso ok (i + 1, quoted)
+          case String.sub (s, i) of
+              #"\"" => go (i + 1, not quoted)
+            | #"\\" => go (if quoted then i + 2 else i + 1, quoted)
+            | c =>
+                if not quoted
+                   andalso (Char.isSpace c orelse c = #"<" orelse c = #">")
+                then SOME i else go (i + 1, quoted)
+    in go (i, false) end
+
+  (* bracketPath, refusing a path that would not stay inside its brackets. *)
+  fun wirePath p =
+    let val b = bracketPath p
     in
-      if ok (1, false) then b else raise Smtp "malformed path"
+      if pathEnd (b, 1) = SOME (String.size b - 1) then b
+      else raise Smtp "malformed path"
     end
+
+  type param = string * string option
+
+  (* RFC 5321 section 4.1.2: a keyword is letters, digits and inner hyphens; a
+     value is one or more characters other than "=", space and controls. *)
+  fun okParam (k, v) =
+    k <> "" andalso String.sub (k, 0) <> #"-"
+    andalso CharVector.all (fn c => c = #"-" orelse Char.isAlphaNum c) k
+    andalso
+      (case v of
+           NONE => true
+         | SOME v =>
+             v <> "" andalso
+             CharVector.all (fn c => c > #" " andalso c <> #"=" andalso c <> #"\127") v)
+
+  fun wireParams ps =
+    let
+      fun one (p as (k, v)) =
+        if not (okParam p) then raise Smtp "malformed parameter"
+        else " " ^ k ^ (case v of NONE => "" | SOME v => "=" ^ v)
+    in String.concat (List.map one ps) end
 
   fun wireDomain "" = raise Smtp "empty EHLO/HELO domain"
     | wireDomain h = h
@@ -111,7 +139,10 @@ struct
       | AUTH (mech, "") => "AUTH " ^ mech
       | AUTH (mech, resp) => "AUTH " ^ mech ^ " " ^ resp
       | MAILFROM p => "MAIL FROM:" ^ wirePath p
-      | RCPTTO p => "RCPT TO:" ^ wirePath p
+      | RCPTTO p =>
+          (case wirePath p of
+               "<>" => raise Smtp "empty forward-path"
+             | b => "RCPT TO:" ^ b)
       | DATA => "DATA"
       | QUIT => "QUIT"
       | RSET => "RSET"
@@ -120,68 +151,108 @@ struct
       | HELO h => "HELO " ^ wireDomain h
 
   (* A command is one line: a line break in an argument would start another. *)
-  fun encodeCmd cmd =
-    let val line = renderCmd cmd
+  fun encodeCmdParams (cmd, params) =
+    let
+      val () = case (cmd, params) of
+                   (_, []) => ()
+                 | (MAILFROM _, _) => ()
+                 | (RCPTTO _, _) => ()
+                 | _ => raise Smtp "only MAIL FROM and RCPT TO take parameters"
+      val line = renderCmd cmd ^ wireParams params
     in
       if CharVector.exists isLineBreakOrNul line
       then raise Smtp "line break or NUL in command argument"
       else line
     end
 
-  (* Unwrap angle brackets from a path, returning the inner address. "<>" -> "". *)
-  fun unbracket p =
-    let val p = trim p
-    in
-      if String.size p >= 2 andalso String.sub (p, 0) = #"<"
-         andalso String.sub (p, String.size p - 1) = #">"
-      then String.substring (p, 1, String.size p - 2)
-      else p
-    end
+  fun encodeCmd cmd = encodeCmdParams (cmd, [])
 
-  (* The path after a "FROM"/"TO" keyword of length n: a colon and a non-empty
-     path are required ("<>" is the null path). *)
+  (* "KEYWORD" or "KEYWORD=value" *)
+  fun parseParam s =
+    let
+      val n = String.size s
+      fun split i =
+        if i >= n then (s, NONE)
+        else if String.sub (s, i) = #"=" then
+          (String.substring (s, 0, i), SOME (String.extract (s, i + 1, NONE)))
+        else split (i + 1)
+      val p = split 0
+    in if okParam p then SOME p else NONE end
+
+  (* The path and parameters after a "FROM"/"TO" keyword of length n: a colon
+     and a non-empty path are required. The path is returned without its angle
+     brackets, so "<>", the null path, gives "". *)
   fun pathAfter (arg, n) =
-    let val rest = trim (String.extract (arg, n, NONE))
+    let
+      val rest = trim (String.extract (arg, n, NONE))
+      (* the path is s[i, j) and the parameters start at k *)
+      fun finish (s, i, j, k) =
+        let
+          val tail = String.extract (s, k, NONE)
+          val words = String.tokens Char.isSpace tail
+          val params = List.mapPartial parseParam words
+        in
+          if (tail = "" orelse Char.isSpace (String.sub (tail, 0)))
+             andalso List.length params = List.length words
+          then SOME (String.substring (s, i, j - i), params)
+          else NONE
+        end
     in
-      if String.size rest > 0 andalso String.sub (rest, 0) = #":"
-      then case trim (String.extract (rest, 1, NONE)) of
-               "" => NONE
-             | path => SOME (unbracket path)
+      if String.size rest > 0 andalso String.sub (rest, 0) = #":" then
+        let
+          val s = trim (String.extract (rest, 1, NONE))
+          val bracketed = String.isPrefix "<" s
+        in
+          case pathEnd (s, if bracketed then 1 else 0) of
+              NONE => NONE
+            | SOME j =>
+                if bracketed then
+                  if j < String.size s andalso String.sub (s, j) = #">"
+                  then finish (s, 1, j, j + 1) else NONE
+                else if j = 0 then NONE
+                else finish (s, 0, j, j)
+        end
       else NONE
     end
 
   (* Parse the verb (case-insensitive) and dispatch on argument shape. *)
-  fun parseCmd line =
+  fun parseCmdParams line =
     let
       val line = trim (stripCr line)
       val (verb, arg) = wordAndRest line
       val v = toLower verb
+      fun plain cmd = SOME (cmd, [])
     in
       case v of
-          "ehlo" => SOME (EHLO arg)
-        | "helo" => SOME (HELO arg)
-        | "data" => SOME DATA
-        | "quit" => SOME QUIT
-        | "rset" => SOME RSET
-        | "starttls" => SOME STARTTLS
-        | "noop" => SOME NOOP
+          "ehlo" => plain (EHLO arg)
+        | "helo" => plain (HELO arg)
+        | "data" => plain DATA
+        | "quit" => plain QUIT
+        | "rset" => plain RSET
+        | "starttls" => plain STARTTLS
+        | "noop" => plain NOOP
         | "auth" =>
             let val (m, r) = wordAndRest arg
             in if m = "" then NONE
-               else SOME (AUTH (String.map Char.toUpper m, r)) end
+               else plain (AUTH (String.map Char.toUpper m, r)) end
         | "mail" =>
-            (* MAIL FROM:<path> -- tolerate "MAIL FROM: <path>" *)
+            (* MAIL FROM:<path> [params] -- tolerate "MAIL FROM: <path>" *)
             (case toLower (trim (String.substring (arg, 0,
                           Int.min (4, String.size arg)))) of
-                 "from" => Option.map MAILFROM (pathAfter (arg, 4))
+                 "from" => Option.map (fn (p, ps) => (MAILFROM p, ps)) (pathAfter (arg, 4))
                | _ => NONE)
         | "rcpt" =>
             (case toLower (trim (String.substring (arg, 0,
                           Int.min (2, String.size arg)))) of
-                 "to" => Option.map RCPTTO (pathAfter (arg, 2))
+                 "to" =>
+                   (case pathAfter (arg, 2) of
+                        SOME ("", _) => NONE   (* only MAIL has a null path *)
+                      | r => Option.map (fn (p, ps) => (RCPTTO p, ps)) r)
                | _ => NONE)
         | _ => NONE
     end
+
+  fun parseCmd line = Option.map #1 (parseCmdParams line)
 
   (* ---- Replies ---- *)
 

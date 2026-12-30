@@ -355,6 +355,52 @@ struct
       val () = checkBool "space after the colon is still accepted"
         (true, Smtp.parseCmd "MAIL FROM: <a@b>" = SOME (Smtp.MAILFROM "a@b"))
 
+      val () = section "MAIL/RCPT parameters"
+      fun parses (line, expected) =
+        checkBool ("parse " ^ line) (true, Smtp.parseCmdParams line = expected)
+      fun mail (p, ps) = SOME (Smtp.MAILFROM p, ps)
+      fun rcpt (p, ps) = SOME (Smtp.RCPTTO p, ps)
+      val () = List.app parses
+        [ ("MAIL FROM:<a@b> SIZE=1000", mail ("a@b", [("SIZE", SOME "1000")])),
+          ("mail from: <a@b>  BODY=8BITMIME   SMTPUTF8 ",
+           mail ("a@b", [("BODY", SOME "8BITMIME"), ("SMTPUTF8", NONE)])),
+          ("MAIL FROM:<> SIZE=1", mail ("", [("SIZE", SOME "1")])),
+          ("MAIL FROM:<a@b> AUTH=<>", mail ("a@b", [("AUTH", SOME "<>")])),
+          ("MAIL FROM:a@b SIZE=1", mail ("a@b", [("SIZE", SOME "1")])),
+          ("RCPT TO:<a@b> NOTIFY=SUCCESS,FAILURE ORCPT=rfc822;a@b",
+           rcpt ("a@b", [("NOTIFY", SOME "SUCCESS,FAILURE"),
+                         ("ORCPT", SOME "rfc822;a@b")])),
+          ("RCPT TO:<\"a> b\"@c> X-Y", rcpt ("\"a> b\"@c", [("X-Y", NONE)])),
+          ("RCPT TO:<\"a\\\"> b\"@c>", rcpt ("\"a\\\"> b\"@c", [])),
+          ("RCPT TO:<@x,@y:a@b>", rcpt ("@x,@y:a@b", [])),
+          ("RCPT TO:<Postmaster>", rcpt ("Postmaster", [])),
+          ("QUIT", SOME (Smtp.QUIT, [])) ]
+      val () = checkBool "parseCmd gives the path without the parameters"
+        (true, Smtp.parseCmd "MAIL FROM:<a@b> SIZE=1000" = SOME (Smtp.MAILFROM "a@b"))
+      val () = checkString "encode RCPT TO parameters" ("RCPT TO:<a@b> NOTIFY=NEVER",
+        Smtp.encodeCmdParams (Smtp.RCPTTO "a@b", [("NOTIFY", SOME "NEVER")]))
+      val () = raisesSmtp "parameters on DATA"
+        (fn () => Smtp.encodeCmdParams (Smtp.DATA, [("SIZE", SOME "1")]))
+      val () = List.app badLine
+        ["RCPT TO:<>", "RCPT TO:<> NOTIFY=NEVER", "MAIL FROM:<a@b", "MAIL FROM:a@b>",
+         "MAIL FROM:<a@b>SIZE=1", "MAIL FROM:<a@b> SIZE=", "MAIL FROM:<a@b> =1",
+         "MAIL FROM:<a@b> SIZE=1=2", "MAIL FROM:<a@b> -X", "MAIL FROM:<a@b> X_Y=1",
+         "MAIL FROM:<a@b> <c@d>", "MAIL FROM:<a b>", "MAIL FROM:<<a@b>>",
+         "MAIL FROM:<\"a@b>"]
+      val () = checkString "encode parameters" ("MAIL FROM:<a@b> SIZE=1000 SMTPUTF8",
+        Smtp.encodeCmdParams (Smtp.MAILFROM "a@b", [("SIZE", SOME "1000"), ("SMTPUTF8", NONE)]))
+      val () = checkString "encode null path with a parameter" ("MAIL FROM:<> SIZE=1",
+        Smtp.encodeCmdParams (Smtp.MAILFROM "", [("SIZE", SOME "1")]))
+      fun badParam (name, p) = raisesSmtp name (fn () => Smtp.encodeCmdParams (Smtp.MAILFROM "a@b", [p]))
+      val () = List.app badParam
+        [ ("space in a value", ("SIZE", SOME "1 X=2")), ("CRLF in a value", ("SIZE", SOME "1\r\nQUIT")),
+          ("empty value", ("SIZE", SOME "")), ("= in a value", ("SIZE", SOME "1=2")),
+          ("empty keyword", ("", NONE)), ("space in a keyword", ("A B", NONE)),
+          ("CRLF in a keyword", ("A\r\nQUIT", NONE)) ]
+      val () = badCmd "empty RCPT TO path" (Smtp.RCPTTO "")
+      val () = badCmd "null RCPT TO path" (Smtp.RCPTTO "<>")
+      val () = badCmd "tab in path" (Smtp.RCPTTO "a\tb@c")
+
       val () = section "header values and names"
       fun msg { to, subject, headers, body, parts } =
         Smtp.toString { from = "a@example.com", to = to, cc = [],
